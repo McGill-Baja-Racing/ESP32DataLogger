@@ -1,6 +1,7 @@
 #include "logger/data_logger.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <stdatomic.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -74,10 +75,32 @@ static bool delay_has_passed(TickType_t since, TickType_t now, uint32_t delay_ms
 }
 
 /**
+ * @brief Find the highest NNNN among the log_NNNN.bin and log_NNNN.bin.utc files.
+ *
+ * @return 0 without such a file.
+ */
+static unsigned last_log_number(void)
+{
+    unsigned last = 0;
+    DIR *directory = opendir("/sdcard");
+    if (!directory) return last;
+    struct dirent *item;
+    while ((item = readdir(directory)) != NULL) {
+        unsigned number;
+        /* Stays 0 for a date such as log_2026-11-08_15-04-00.bin. */
+        int matched = 0;
+        if (sscanf(item->d_name, "log_%u.bin%n", &number, &matched) == 1 &&
+            matched > 0 && number > last) last = number;
+    }
+    closedir(directory);
+    return last;
+}
+
+/**
  * @brief Pick a free default log path, named by GPS date and time if available.
  *
- * Waits up to 3 s for GPS time, else uses log_NNNN.bin. A name is taken if its
- * .bin or .utc file exists.
+ * Waits up to 3 s for GPS time, else uses the log_NNNN.bin after the last one.
+ * A name is taken if its .bin or .utc file exists.
  *
  * @param path Full path under /sdcard.
  * @param path_size Size of the buffer in bytes.
@@ -115,9 +138,9 @@ static void choose_default_log_path(char *path, size_t path_size)
         }
     }
 
-    /* Keep the original numbering scheme when GPS time misses the deadline. */
+    /* Each stat reads the directory again: from 1, a card of 800 logs took 21 s. */
     struct stat info;
-    for (unsigned index = 1; ; index++) {
+    for (unsigned index = last_log_number() + 1; ; index++) {
         snprintf(path, path_size, "/sdcard/log_%04u.bin", index);
         char sidecar[LOG_PATH_LENGTH + 8];
         snprintf(sidecar, sizeof(sidecar), "%s.utc", path);
